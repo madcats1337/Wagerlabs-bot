@@ -96,6 +96,19 @@ def _fetch_template(engine, template_id, guild_id):
     return dict(row._mapping) if row else None
 
 
+def _touch_template(engine, template_id, guild_id):
+    """Stamp a saved template as just used, for the dashboard's recent
+    templates. A failure only reorders a shortcut, so it never fails the start."""
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE giveaway_templates SET last_used_at = NOW() WHERE id = :tid AND discord_server_id = :sid"),
+                {"tid": template_id, "sid": str(guild_id)},
+            )
+    except Exception as e:
+        logger.warning(f"[giveaway] couldn't stamp template {template_id} as used: {e}")
+
+
 async def _create_giveaway_from_template(bot, engine, interaction, tpl, title, description, duration_minutes):
     """Insert + start a giveaway from a settings dict, post its panel, describe it.
 
@@ -369,6 +382,8 @@ class GiveawayDetailsModal(discord.ui.Modal):
                 (self.description_input.value or "").strip() or None,
                 duration_minutes,
             )
+            if giveaway_id and tpl.get("id"):
+                _touch_template(self._engine, tpl["id"], guild_id)
             await interaction.followup.send(embed=embed, ephemeral=True)
 
     async def on_error(self, interaction: discord.Interaction, error: Exception):

@@ -10154,6 +10154,9 @@ async def on_ready():
                     ALTER TABLE giveaway_list_members ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT FALSE;
                     ALTER TABLE giveaways ADD COLUMN IF NOT EXISTS list_bonus_entries INTEGER;
                     ALTER TABLE giveaway_templates ADD COLUMN IF NOT EXISTS list_bonus_entries INTEGER;
+                    -- Stamped by /giveaway start and the dashboard, for the
+                    -- dashboard hero's recent templates.
+                    ALTER TABLE giveaway_templates ADD COLUMN IF NOT EXISTS last_used_at TIMESTAMP;
                     ALTER TABLE giveaway_entries ADD COLUMN IF NOT EXISTS bonus_entries INTEGER NOT NULL DEFAULT 0;
                     -- Display names for the Discord ids on a guild's lists,
                     -- filled by _refresh_entry_list_names for the dashboard's
