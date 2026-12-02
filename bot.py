@@ -2519,9 +2519,8 @@ def _merge_cross_platform_points():
     balances are preserved and visible.
 
     Idempotent: after the first run each person has a single row, so re-running on
-    later deploys is a no-op. The points_watchtime_converted ledger is re-pointed to
-    the canonical username too, so future watchtime→points conversion doesn't
-    re-award minutes already converted under a now-merged username.
+    later deploys is a no-op. The points_watchtime_converted ledger is left alone:
+    each username's rows stay beside its own `watchtime` row, which isn't merged.
     """
     try:
         with engine.begin() as conn:
@@ -2591,19 +2590,11 @@ def _merge_cross_platform_points():
                         {"sid": server_id, "others": others},
                     )
 
-                # Drop the non-canonical converted-watchtime ledger rows. Those
-                # usernames no longer accrue watchtime (accrual consolidates to the
-                # canonical username now), so their ledger is dead; the canonical
-                # username keeps its own ledger. Deleting (rather than re-pointing)
-                # avoids the (kick_username, discord_server_id) unique-constraint
-                # conflict when the canonical already has ledger rows — the same
-                # approach the username-change handler uses.
-                conn.execute(
-                    text(
-                        "DELETE FROM points_watchtime_converted WHERE discord_server_id = :sid AND LOWER(kick_username) = ANY(:others)"
-                    ),
-                    {"sid": server_id, "others": others},
-                )
+                # The non-canonical usernames keep their points_watchtime_converted
+                # rows. This used to delete them, on every start: they are the dated
+                # record of when that viewer watched (the dashboard's GET
+                # /api/v1/watchtime/user), and without them an unlinked username
+                # would be paid again for its whole `watchtime`.
                 merged_people += 1
 
             if merged_people:
@@ -7438,37 +7429,23 @@ async def cmd_update_kick(ctx, member: discord.Member, new_kick_username: str):
                 )
                 tables_updated.append(f"user_points ({old_pts[0] or 0} pts)")
 
-        # 7. Handle points_watchtime_converted table (may have unique constraint)
-        existing_new_pwc = conn.execute(
+        # 7. Re-point points_watchtime_converted, whether or not the new username
+        # has rows of its own (the table is append-only, with no unique constraint).
+        # The old minutes were just added to the new username's watchtime, so
+        # deleting their rows, as this once did, paid them out a second time and
+        # lost when they were watched.
+        result = conn.execute(
             text(
-                "SELECT COUNT(*) FROM points_watchtime_converted WHERE kick_username = :new_name AND discord_server_id = :guild_id"
-            ),
-            {"new_name": new_kick_username, "guild_id": guild_id},
-        ).scalar()
-
-        if existing_new_pwc and existing_new_pwc > 0:
-            # New username has conversion records - delete old to avoid conflicts
-            result = conn.execute(
-                text(
-                    "DELETE FROM points_watchtime_converted WHERE kick_username = :old_name AND discord_server_id = :guild_id"
-                ),
-                {"old_name": old_kick_name, "guild_id": guild_id},
-            )
-            if result.rowcount > 0:
-                tables_updated.append(f"points_watchtime_converted (cleaned {result.rowcount} old)")
-        else:
-            result = conn.execute(
-                text(
-                    """
-                    UPDATE points_watchtime_converted
-                    SET kick_username = :new_name
-                    WHERE kick_username = :old_name AND discord_server_id = :guild_id
                 """
-                ),
-                {"new_name": new_kick_username, "old_name": old_kick_name, "guild_id": guild_id},
-            )
-            if result.rowcount > 0:
-                tables_updated.append(f"points_watchtime_converted ({result.rowcount})")
+                UPDATE points_watchtime_converted
+                SET kick_username = :new_name
+                WHERE kick_username = :old_name AND discord_server_id = :guild_id
+            """
+            ),
+            {"new_name": new_kick_username, "old_name": old_kick_name, "guild_id": guild_id},
+        )
+        if result.rowcount > 0:
+            tables_updated.append(f"points_watchtime_converted ({result.rowcount})")
 
         # 8. Update slot_requests table (pending requests)
         result = conn.execute(
