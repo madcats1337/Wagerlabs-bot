@@ -2,8 +2,14 @@
 
 A site (nickcleveland.com's verified Stake affiliates, say) replaces a list
 whole through the dashboard's public API (Admin-Dashboard
-utils/giveaway_lists.py), and a chat giveaway names it in `entry_list`. The
+utils/giveaway_lists.py), and a giveaway names it in `entry_list`, with
+`list_active_only` when only the members the site marks active may enter. The
 bot only reads the two tables, on every entry to a giveaway that names one.
+
+A chatter is looked up by their chat account, then the Discord account they
+linked (giveaway_manager._entry_gate); a member pressing Join on a Discord
+giveaway the other way round, by their Discord account, then the chat accounts
+they linked (member_standing).
 
 One row per identity a member has: their Kick or Twitch account (id and/or
 username) or their Discord account id. A Discord id alone means nothing to a
@@ -19,9 +25,10 @@ from sqlalchemy import text
 NAME_FETCHES_PER_REFRESH = 25
 
 
-def _list_match(engine, guild_id, list_key, platform, handle, platform_user_id=None, discord_id=None):
-    """The `active` flag of the list member this chatter matches, or None when
-    they match nobody. The matching rules are on_entry_list's, below."""
+def list_standing(engine, guild_id, list_key, platform, handle, platform_user_id=None, discord_id=None):
+    """Where this chatter stands on the server's list `list_key`: True when the
+    site marks them active, False when they are on it but not active, None when
+    they aren't on it. The matching rules are on_entry_list's, below."""
     platform = (platform or "kick").lower()
     puid = str(platform_user_id) if platform_user_id not in (None, "", 0) else None
     handle_key = handle.strip().lower() if handle else None
@@ -59,6 +66,12 @@ def _list_match(engine, guild_id, list_key, platform, handle, platform_user_id=N
     return None if row is None else bool(row[0])
 
 
+def admits(standing, active_only):
+    """Whether a list lets in someone who stands there (list_standing): anyone
+    on it, or with `active_only` just those the site marks active."""
+    return standing is True if active_only else standing is not None
+
+
 def on_entry_list(engine, guild_id, list_key, platform, handle, platform_user_id=None, discord_id=None):
     """Whether this chatter is on the server's list `list_key`.
 
@@ -71,7 +84,7 @@ def on_entry_list(engine, guild_id, list_key, platform, handle, platform_user_id
 
     A list that doesn't exist matches nobody.
     """
-    return _list_match(engine, guild_id, list_key, platform, handle, platform_user_id, discord_id) is not None
+    return list_standing(engine, guild_id, list_key, platform, handle, platform_user_id, discord_id) is not None
 
 
 def is_active_on_list(engine, guild_id, list_key, platform, handle, platform_user_id=None, discord_id=None):
@@ -82,7 +95,38 @@ def is_active_on_list(engine, guild_id, list_key, platform, handle, platform_use
     extra entries (`list_bonus_entries`, applied in giveaway_manager.add_entry).
     Matched exactly as on_entry_list matches, by any identity the site sent.
     """
-    return _list_match(engine, guild_id, list_key, platform, handle, platform_user_id, discord_id) is True
+    return list_standing(engine, guild_id, list_key, platform, handle, platform_user_id, discord_id) is True
+
+
+def member_standing(engine, guild_id, list_key, discord_id):
+    """Where a Discord member stands on the list, as (standing, has_links).
+
+    By their Discord account, or any Kick or Twitch account they linked in this
+    server: a site may know someone only by the chat account they signed up
+    with. A linked account matches as a chatter's does, its id outranking its
+    name. Their best standing counts. `has_links` is whether they linked any
+    chat account at all, so a refusal can say that linking one may be what is
+    missing.
+    """
+    standing = list_standing(engine, guild_id, list_key, None, None, discord_id=discord_id)
+    with engine.connect() as conn:
+        links = conn.execute(
+            text(
+                """
+                SELECT COALESCE(platform, 'kick'), kick_name, platform_user_id
+                FROM links
+                WHERE discord_server_id = :sid AND discord_id = :did
+                """
+            ),
+            {"sid": guild_id, "did": int(discord_id)},
+        ).fetchall()
+    for platform, handle, platform_user_id in links:
+        if standing is True:
+            break
+        found = list_standing(engine, guild_id, list_key, platform, handle, platform_user_id)
+        if found is not None:
+            standing = found
+    return standing, bool(links)
 
 
 def entry_list_meta(engine, guild_id, list_key):
@@ -97,19 +141,23 @@ def entry_list_meta(engine, guild_id, list_key):
     return (row[0], row[1]) if row else None
 
 
-def chat_requirement(engine, guild, guild_id, role_id, list_key, mention_role=False):
-    """Who may enter a gated chat giveaway, as (who, hint), or (None, None).
+def entry_requirement(engine, guild, guild_id, role_id, list_key, active_only=False, mention_role=False):
+    """Who may enter a gated giveaway, as (who, hint), or (None, None).
 
     `who` reads "Verified affiliates or members with the Affiliate role in
-    Discord": either one gets in. The role is named for stream chat and
-    mentioned (`mention_role`) in Discord. `hint` is the list's own line on how
-    to get on it, set by the site that keeps it.
+    Discord", or "active Verified affiliates or ...": either one gets in. The
+    role is named for stream chat and mentioned (`mention_role`) in Discord.
+    `hint` is the list's own line on how to get on it, set by the site that
+    keeps it.
     """
     parts, hint = [], None
     if list_key:
         meta = entry_list_meta(engine, guild_id, list_key)
-        parts.append(meta[0] if meta else "the giveaway's entry list")
-        hint = meta[1] if meta else None
+        if meta:
+            parts.append(f"active {meta[0]}" if active_only else meta[0])
+            hint = meta[1]
+        else:
+            parts.append(("active viewers on " if active_only else "") + "the giveaway's entry list")
     if role_id:
         if mention_role:
             parts.append(f"members with <@&{int(role_id)}>")

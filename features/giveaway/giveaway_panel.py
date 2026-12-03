@@ -489,6 +489,80 @@ def _tickets_per_join(giveaway, member) -> int:
     return 1 + max(0, extra)
 
 
+def _list_bonus(engine, guild_id, giveaway, discord_id) -> int:
+    """Extra tickets for a member the entry list marks active, or 0.
+
+    As in chat (giveaway_manager.add_entry): given on their first entry only and
+    recorded on it, so it counts once in the draw and never toward the per-user
+    cap. On top of any role bonus, which weighs every join.
+    """
+    bonus = int(giveaway.get("list_bonus_entries") or 0)
+    if not giveaway.get("entry_list") or bonus <= 0:
+        return 0
+    from .entry_lists import member_standing
+
+    standing, _ = member_standing(engine, guild_id, giveaway["entry_list"], discord_id)
+    return min(bonus, 100) if standing is True else 0
+
+
+def _gate_refusal(engine, guild_id, giveaway, member):
+    """Why the giveaway's role or entry list turns this member away, or None.
+
+    With a role and a list, either one lets them in; `list_active_only` narrows
+    the list to the members the site marks active, not the role. Checked against
+    the member's CURRENT roles and the stored list on every click, so a change
+    to either applies without re-posting the panel.
+
+    The answer is ephemeral, so unlike the bot's reply in stream chat it may
+    tell a member that they are on the list but not active.
+    """
+    role_id = giveaway.get("required_role_id")
+    list_key = giveaway.get("entry_list")
+    if not role_id and not list_key:
+        return None
+    if role_id and int(role_id) in {r.id for r in getattr(member, "roles", [])}:
+        return None
+    if not list_key:
+        return f"This giveaway is limited to <@&{int(role_id)}> members."
+
+    from .entry_lists import admits, entry_requirement, member_standing
+
+    active_only = bool(giveaway.get("list_active_only"))
+    standing, has_links = member_standing(engine, guild_id, list_key, member.id)
+    if admits(standing, active_only):
+        return None
+    who, hint = entry_requirement(engine, None, guild_id, role_id, list_key, active_only, mention_role=True)
+    reason = f"This giveaway is only for {who}."
+    if standing is not None:
+        return f"{reason} You are on the list, but not marked active right now."
+    if hint:
+        reason += f" {hint}"
+    if not has_links:
+        # The site may know them by the chat account they signed up with.
+        reason += " Already on it with your Kick or Twitch account? Link that account in this server, then join again."
+    return reason
+
+
+def _requirement_line(engine, guild_id, giveaway) -> str:
+    """The panel's line on who can join, or "" when anyone can."""
+    role_id = giveaway.get("required_role_id")
+    if not giveaway.get("entry_list"):
+        return f"Requires <@&{int(role_id)}>" if role_id else ""
+
+    from .entry_lists import entry_requirement
+
+    who, hint = entry_requirement(
+        engine,
+        None,
+        guild_id,
+        role_id,
+        giveaway["entry_list"],
+        bool(giveaway.get("list_active_only")),
+        mention_role=True,
+    )
+    return f"Only for {who}." + (f" {hint}" if hint else "")
+
+
 # Enough to show a normal setup in full without letting an operator with a long
 # bonus list push the panel body around; the rest collapse into a count.
 _MAX_BONUS_ROLES_SHOWN = 5
@@ -558,7 +632,8 @@ def _active_discord_giveaway(engine, guild_id, message_id=None, giveaway_id=None
                     SELECT id, title, description, status, started_at, ends_at, ended_at,
                            max_winners, discord_channel_id, discord_message_id,
                            allow_multiple_entries, max_entries_per_user,
-                           required_role_id, entry_prompt, entry_prompts, bonus_roles
+                           required_role_id, entry_list, list_active_only, list_bonus_entries,
+                           entry_prompt, entry_prompts, bonus_roles
                     FROM giveaways
                     WHERE discord_server_id = :sid
                       AND id = :gid
@@ -576,7 +651,8 @@ def _active_discord_giveaway(engine, guild_id, message_id=None, giveaway_id=None
                     SELECT id, title, description, status, started_at, ends_at, ended_at,
                            max_winners, discord_channel_id, discord_message_id,
                            allow_multiple_entries, max_entries_per_user,
-                           required_role_id, entry_prompt, entry_prompts, bonus_roles
+                           required_role_id, entry_list, list_active_only, list_bonus_entries,
+                           entry_prompt, entry_prompts, bonus_roles
                     FROM giveaways
                     WHERE discord_server_id = :sid
                       AND discord_message_id = :mid
@@ -594,7 +670,8 @@ def _active_discord_giveaway(engine, guild_id, message_id=None, giveaway_id=None
                     SELECT id, title, description, status, started_at, ends_at, ended_at,
                            max_winners, discord_channel_id, discord_message_id,
                            allow_multiple_entries, max_entries_per_user,
-                           required_role_id, entry_prompt, entry_prompts, bonus_roles
+                           required_role_id, entry_list, list_active_only, list_bonus_entries,
+                           entry_prompt, entry_prompts, bonus_roles
                     FROM giveaways
                     WHERE discord_server_id = :sid
                       AND entry_method = 'discord'
@@ -616,7 +693,7 @@ class GiveawayPanelView(discord.ui.LayoutView):
     posted panels keep working across restarts.
     """
 
-    def __init__(self, engine, giveaway=None, entry_count=0, winners=None, ended=False):
+    def __init__(self, engine, giveaway=None, entry_count=0, winners=None, ended=False, requirement=""):
         super().__init__(timeout=None)
         self.engine = engine
 
@@ -659,11 +736,10 @@ class GiveawayPanelView(discord.ui.LayoutView):
             if bonus_line:
                 lines.append(bonus_line)
 
-            # State the gate up front so members know before clicking, rather
-            # than only discovering it from the ephemeral refusal.
-            role_id = g.get("required_role_id")
-            if role_id:
-                lines.append(f"Requires <@&{int(role_id)}>")
+            # State the gate up front (_requirement_line) so members know before
+            # clicking, rather than only discovering it from the ephemeral refusal.
+            if requirement:
+                lines.append(requirement)
 
         container.add_item(discord.ui.TextDisplay("\n".join(lines)))
 
@@ -749,22 +825,14 @@ class GiveawayPanelView(discord.ui.LayoutView):
                 )
                 return
 
-        # Role gate. Checked against the member's CURRENT roles at click time,
-        # so losing the role later does not retroactively matter and gaining it
-        # works without re-posting the panel.
-        required_role_id = giveaway.get("required_role_id")
-        if required_role_id:
-            member = interaction.user
-            role_ids = {r.id for r in getattr(member, "roles", [])}
-            if int(required_role_id) not in role_ids:
-                await interaction.response.send_message(
-                    embed=discord.Embed(
-                        description=f"❌ This giveaway is limited to <@&{int(required_role_id)}> members.",
-                        color=discord.Color.red(),
-                    ),
-                    ephemeral=True,
-                )
-                return
+        # Role and entry list. Read at click time, so losing either later does
+        # not retroactively matter.
+        refusal = _gate_refusal(self.engine, guild_id, giveaway, interaction.user)
+        if refusal:
+            await interaction.response.send_message(
+                embed=discord.Embed(description=f"❌ {refusal}", color=discord.Color.red()), ephemeral=True
+            )
+            return
 
         # Alt/bot gates. Ordered cheapest-first and placed before the modal so
         # nobody fills in an entry prompt only to be rejected afterwards.
@@ -910,8 +978,9 @@ class GiveawayPanelView(discord.ui.LayoutView):
         """Why this member may not enter right now, or None if they may.
 
         `per_join` is how many tickets one join is worth for THIS member (1 plus
-        any role bonus), so the stored ticket count can be converted back into a
-        join count for the cap check.
+        any role bonus), so the stored ticket count, less the entry list's bonus
+        their first entry was given, can be converted back into a join count for
+        the cap check.
         """
         allow_multiple = bool(giveaway.get("allow_multiple_entries"))
         max_per_user = int(giveaway.get("max_entries_per_user") or 1)
@@ -919,7 +988,7 @@ class GiveawayPanelView(discord.ui.LayoutView):
             row = conn.execute(
                 text(
                     """
-                    SELECT entry_count FROM giveaway_entries
+                    SELECT entry_count - COALESCE(bonus_entries, 0) FROM giveaway_entries
                     WHERE giveaway_id = :gid AND discord_server_id = :sid AND discord_id = :did
                     """
                 ),
@@ -948,12 +1017,13 @@ class GiveawayPanelView(discord.ui.LayoutView):
         answer = answers[0] if answers else None
 
         entries_to_add = _tickets_per_join(giveaway, user)
+        list_bonus = _list_bonus(self.engine, guild_id, giveaway, user.id)
 
         with self.engine.begin() as conn:
             existing = conn.execute(
                 text(
                     """
-                    SELECT id, entry_count FROM giveaway_entries
+                    SELECT id, entry_count, COALESCE(bonus_entries, 0) FROM giveaway_entries
                     WHERE giveaway_id = :gid AND discord_server_id = :sid AND discord_id = :did
                     """
                 ),
@@ -964,7 +1034,7 @@ class GiveawayPanelView(discord.ui.LayoutView):
                 if not allow_multiple:
                     return False, "You are already entered - good luck!"
                 per_join = max(1, entries_to_add)
-                joins_so_far = -(-int(existing[1]) // per_join)
+                joins_so_far = -(-(int(existing[1]) - int(existing[2])) // per_join)
                 if joins_so_far >= max_per_user:
                     return False, f"You have reached the maximum of {max_per_user} entries."
                 conn.execute(
@@ -996,10 +1066,10 @@ class GiveawayPanelView(discord.ui.LayoutView):
                         """
                         INSERT INTO giveaway_entries
                           (giveaway_id, discord_server_id, discord_id, discord_username,
-                           display_name, entry_method, entry_count, profile_pic_url, entry_answer,
-                           entry_answers)
-                        VALUES (:gid, :sid, :did, :uname, :display, 'discord', :entries_to_add, :pfp, :answer,
-                                CAST(:answers AS JSONB))
+                           display_name, entry_method, entry_count, bonus_entries, profile_pic_url,
+                           entry_answer, entry_answers)
+                        VALUES (:gid, :sid, :did, :uname, :display, 'discord', :entries_to_add + :list_bonus,
+                                :list_bonus, :pfp, :answer, CAST(:answers AS JSONB))
                         """
                     ),
                     {
@@ -1012,9 +1082,10 @@ class GiveawayPanelView(discord.ui.LayoutView):
                         "answer": answer,
                         "answers": answers_json,
                         "entries_to_add": entries_to_add,
+                        "list_bonus": list_bonus,
                     },
                 )
-                new_count = entries_to_add
+                new_count = entries_to_add + list_bonus
 
         msg = f"✅ You are in **{giveaway.get('title', 'Giveaway')}**! ({new_count} {'entry' if new_count == 1 else 'entries'})"
 
@@ -1158,18 +1229,12 @@ class GiveawayAnswerButton(
                 )
                 return
 
-        required_role_id = giveaway.get("required_role_id")
-        if required_role_id:
-            role_ids = {r.id for r in getattr(interaction.user, "roles", [])}
-            if int(required_role_id) not in role_ids:
-                await interaction.response.send_message(
-                    embed=discord.Embed(
-                        description=f"❌ This giveaway is limited to <@&{int(required_role_id)}> members.",
-                        color=discord.Color.red(),
-                    ),
-                    ephemeral=True,
-                )
-                return
+        refusal = _gate_refusal(self.engine, guild_id, giveaway, interaction.user)
+        if refusal:
+            await interaction.response.send_message(
+                embed=discord.Embed(description=f"❌ {refusal}", color=discord.Color.red()), ephemeral=True
+            )
+            return
 
         view = GiveawayPanelView(self.engine)
         blocked = view._entry_block_reason(
@@ -1231,7 +1296,8 @@ async def refresh_panel(bot, engine, guild_id, giveaway_id, ended=False, winners
                 """
                 SELECT id, title, description, status, started_at, ends_at, ended_at,
                        max_winners, discord_channel_id, discord_message_id,
-                       required_role_id, entry_prompt, entry_prompts, bonus_roles
+                       required_role_id, entry_list, list_active_only,
+                       entry_prompt, entry_prompts, bonus_roles
                 FROM giveaways
                 WHERE id = :gid AND discord_server_id = :sid
                 """
@@ -1247,7 +1313,14 @@ async def refresh_panel(bot, engine, guild_id, giveaway_id, ended=False, winners
         return
 
     count = _entry_count(engine, giveaway_id, guild_id)
-    view = GiveawayPanelView(engine, giveaway, entry_count=count, winners=winners, ended=ended)
+    view = GiveawayPanelView(
+        engine,
+        giveaway,
+        entry_count=count,
+        winners=winners,
+        ended=ended,
+        requirement="" if ended else _requirement_line(engine, guild_id, giveaway),
+    )
     await message.edit(view=view)
 
 
@@ -1267,7 +1340,9 @@ async def post_panel(bot, engine, guild_id, giveaway):
             return False
 
     count = _entry_count(engine, giveaway["id"], guild_id)
-    view = GiveawayPanelView(engine, giveaway, entry_count=count)
+    view = GiveawayPanelView(
+        engine, giveaway, entry_count=count, requirement=_requirement_line(engine, guild_id, giveaway)
+    )
     message = await channel.send(view=view)
 
     with engine.begin() as conn:
@@ -1312,15 +1387,11 @@ async def process_giveaway_verification(bot, engine, payload):
                 await _edit_webhook_message(bot, interaction_token, "❌ This giveaway has ended.")
                 return
 
-        # Check role gate
-        required_role_id = giveaway.get("required_role_id")
-        if required_role_id:
-            role_ids = {r.id for r in getattr(member, "roles", [])}
-            if int(required_role_id) not in role_ids:
-                await _edit_webhook_message(
-                    bot, interaction_token, f"❌ This giveaway is limited to <@&{int(required_role_id)}> members."
-                )
-                return
+        # Check the role and entry list
+        refusal = _gate_refusal(engine, guild_id, giveaway, member)
+        if refusal:
+            await _edit_webhook_message(bot, interaction_token, f"❌ {refusal}")
+            return
 
         # Mock an interaction to use the existing gates
         class MockInteraction:

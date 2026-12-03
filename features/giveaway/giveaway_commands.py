@@ -64,7 +64,7 @@ def _fetch_templates_full(engine, guild_id):
             text(
                 """
                 SELECT id, name, entry_method, max_winners, allow_multiple_entries,
-                       max_entries_per_user, required_role_id, entry_list, list_bonus_entries,
+                       max_entries_per_user, required_role_id, entry_list, list_active_only, list_bonus_entries,
                        discord_channel_id, keyword, messages_required, time_window_minutes, bonus_roles,
                        entry_prompt, entry_prompts
                 FROM giveaway_templates
@@ -84,7 +84,7 @@ def _fetch_template(engine, template_id, guild_id):
             text(
                 """
                 SELECT id, name, entry_method, max_winners, allow_multiple_entries,
-                       max_entries_per_user, required_role_id, entry_list, list_bonus_entries,
+                       max_entries_per_user, required_role_id, entry_list, list_active_only, list_bonus_entries,
                        discord_channel_id, keyword, messages_required, time_window_minutes, bonus_roles,
                        entry_prompt, entry_prompts
                 FROM giveaway_templates
@@ -145,13 +145,13 @@ async def _create_giveaway_from_template(bot, engine, interaction, tpl, title, d
                   (discord_server_id, title, description, entry_method, keyword,
                    messages_required, time_window_minutes, allow_multiple_entries,
                    max_entries_per_user, status, created_by, discord_channel_id,
-                   duration_minutes, max_winners, required_role_id, entry_list, list_bonus_entries,
+                   duration_minutes, max_winners, required_role_id, entry_list, list_active_only, list_bonus_entries,
                    bonus_roles, entry_prompt, entry_prompts, started_at, ends_at)
                 VALUES
                   (:sid, :title, :description, :entry_method, :keyword,
                    :messages_required, :time_window_minutes, :allow_multiple,
                    :max_per_user, 'active', :created_by, :channel_id,
-                   :duration, :max_winners, :required_role_id, :entry_list, :list_bonus,
+                   :duration, :max_winners, :required_role_id, :entry_list, :list_active_only, :list_bonus,
                    CAST(:bonus AS JSONB),
                    :entry_prompt, CAST(:entry_prompts AS JSONB), CURRENT_TIMESTAMP,
                    -- NULL duration = no timer: ends_at stays NULL and the
@@ -179,15 +179,13 @@ async def _create_giveaway_from_template(bot, engine, interaction, tpl, title, d
                 # unlimited template into a single-winner giveaway.
                 "max_winners": _normalize_max_winners(tpl.get("max_winners")),
                 "required_role_id": tpl.get("required_role_id"),
-                # A chat template's entry list must come along: without it, a
+                # A template's entry list must come along: without it, a
                 # "verified affiliates" template would start open to everyone.
-                "entry_list": tpl.get("entry_list") if (tpl.get("entry_method") or "discord") != "discord" else None,
-                # Extra entries for the list's active members ride with the list.
-                "list_bonus": (
-                    tpl.get("list_bonus_entries") or None
-                    if (tpl.get("entry_method") or "discord") != "discord" and tpl.get("entry_list")
-                    else None
-                ),
+                # Whether only its active members may enter, and their extra
+                # entries, ride with the list.
+                "entry_list": tpl.get("entry_list") or None,
+                "list_active_only": bool(tpl.get("entry_list") and tpl.get("list_active_only")),
+                "list_bonus": (tpl.get("list_bonus_entries") or None) if tpl.get("entry_list") else None,
                 "bonus": _json.dumps(bonus_roles) if bonus_roles else None,
                 # Both shapes are written: the array is authoritative, the
                 # scalar carries question #1 for a service that predates it.
@@ -267,7 +265,7 @@ def _describe_template(tpl) -> str:
         bits.append(f"requires <@&{int(tpl['required_role_id'])}>")
     if tpl.get("entry_list"):
         # Not named: a list is the owner's, and whoever opens this panel may not be.
-        bits.append("limited to an entry list")
+        bits.append(f"limited to an entry list{'’s active members' if tpl.get('list_active_only') else ''}")
     bonus = tpl.get("bonus_roles") or {}
     if isinstance(bonus, dict) and bonus:
         parts = [f"<@&{int(rid)}> +{int(extra)}" for rid, extra in list(bonus.items())[:3]]
@@ -882,7 +880,8 @@ def _fetch_started_giveaway(engine, giveaway_id, guild_id):
                 """
                 SELECT id, title, description, status, started_at, ends_at, ended_at,
                        max_winners, discord_channel_id, discord_message_id,
-                       required_role_id, entry_prompt, entry_prompts, bonus_roles
+                       required_role_id, entry_list, list_active_only,
+                       entry_prompt, entry_prompts, bonus_roles
                 FROM giveaways
                 WHERE id = :gid AND discord_server_id = :sid
                 """

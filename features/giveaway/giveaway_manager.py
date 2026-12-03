@@ -24,7 +24,10 @@ NOT_LINKED = "not_linked"  # no Discord account linked to this chat account
 NOT_MEMBER = "not_member"  # linked, but not in the Discord server
 MISSING_ROLE = "missing_role"  # in the server without the role
 NOT_ON_LIST = "not_on_list"  # a list-only giveaway, and they aren't on the list
-GATE_REFUSALS = frozenset({NOT_LINKED, NOT_MEMBER, MISSING_ROLE, NOT_ON_LIST})
+# On the list, but the giveaway takes only its active members. For the log:
+# chat is told the same as for NOT_ON_LIST, since who is on a list is private.
+NOT_ACTIVE = "not_active"
+GATE_REFUSALS = frozenset({NOT_LINKED, NOT_MEMBER, MISSING_ROLE, NOT_ON_LIST, NOT_ACTIVE})
 # Discord couldn't be asked. Refused rather than waved through: an outage must
 # not open a role-only giveaway to everyone.
 GATE_UNAVAILABLE = "gate_unavailable"
@@ -41,13 +44,14 @@ class EntryOutcome:
     """What one entry attempt did. Truthy only when an entry was recorded, so a
     caller that only asks "was someone entered?" keeps writing `if added:`."""
 
-    __slots__ = ("added", "refusal", "role_id", "list_key")
+    __slots__ = ("added", "refusal", "role_id", "list_key", "active_only")
 
-    def __init__(self, added, refusal=None, role_id=None, list_key=None):
+    def __init__(self, added, refusal=None, role_id=None, list_key=None, active_only=False):
         self.added = added
         self.refusal = refusal
         self.role_id = role_id
         self.list_key = list_key
+        self.active_only = active_only
 
     def __bool__(self):
         return self.added
@@ -208,29 +212,32 @@ class GiveawayManager:
             return discord_id, MISSING_ROLE
         return discord_id, None
 
-    async def _entry_gate(self, role_id, list_key, platform, handle, platform_user_id):
+    async def _entry_gate(self, role_id, list_key, active_only, platform, handle, platform_user_id):
         """(discord_id, None) when the chatter may enter, else (discord_id, refusal).
 
         A giveaway with a role and an entry list takes a chatter who meets
-        either. The list is asked first: one query, and no Discord call for
-        someone the site already vouches for.
+        either; `active_only` narrows the list to the members the site marks
+        active, not the role. The list is asked first: one query, and no Discord
+        call for someone the site already vouches for.
         """
         from core.stream_links import resolve_chatter_discord_id
-        from features.giveaway.entry_lists import on_entry_list
+        from features.giveaway.entry_lists import admits, list_standing
 
         if not list_key:
             return await self._role_gate(role_id, platform, handle, platform_user_id)
-        if on_entry_list(self.engine, self.guild_id, list_key, platform, handle, platform_user_id):
+        by_chat = list_standing(self.engine, self.guild_id, list_key, platform, handle, platform_user_id)
+        if admits(by_chat, active_only):
             return None, None
-        # Not on it under their chat name; perhaps under the Discord account
+        # Not let in under their chat name; perhaps under the Discord account
         # they linked here, which the site may know them by.
         discord_id = resolve_chatter_discord_id(self.engine, self.guild_id, platform, handle, platform_user_id)
-        if discord_id is not None and on_entry_list(
-            self.engine, self.guild_id, list_key, platform, None, discord_id=discord_id
-        ):
-            return discord_id, None
+        by_discord = None
+        if discord_id is not None:
+            by_discord = list_standing(self.engine, self.guild_id, list_key, platform, None, discord_id=discord_id)
+            if admits(by_discord, active_only):
+                return discord_id, None
         if not role_id:
-            return discord_id, NOT_ON_LIST
+            return discord_id, NOT_ON_LIST if by_chat is None and by_discord is None else NOT_ACTIVE
         return await self._role_gate(role_id, platform, handle, platform_user_id)
 
     async def add_entry(
@@ -271,7 +278,7 @@ class GiveawayManager:
                 text(
                     """
                 SELECT g.status, g.required_role_id, g.entry_list, g.allow_multiple_entries, g.max_entries_per_user,
-                       g.list_bonus_entries,
+                       g.list_bonus_entries, g.list_active_only,
                        (SELECT ge.entry_count - COALESCE(ge.bonus_entries, 0) FROM giveaway_entries ge
                         WHERE ge.giveaway_id = g.id AND ge.kick_username = :username
                         LIMIT 1) AS entry_count
@@ -302,15 +309,16 @@ class GiveawayManager:
         if row.required_role_id or row.entry_list:
             role_id = int(row.required_role_id) if row.required_role_id else None
             list_key = row.entry_list or None
+            active_only = bool(list_key and row.list_active_only)
             gated_discord_id, refusal = await self._entry_gate(
-                role_id, list_key, platform, display_name or kick_username, platform_user_id
+                role_id, list_key, active_only, platform, display_name or kick_username, platform_user_id
             )
             if refusal:
                 logger.info(
                     f"{kick_username} not entered in giveaway {giveaway_id}: {refusal} "
-                    f"(role {role_id}, list {list_key})"
+                    f"(role {role_id}, list {list_key}{', active only' if active_only else ''})"
                 )
-                return EntryOutcome(False, refusal, role_id=role_id, list_key=list_key)
+                return EntryOutcome(False, refusal, role_id=role_id, list_key=list_key, active_only=active_only)
             # Lets the winner announcement @mention them.
             discord_id = discord_id or gated_discord_id
 

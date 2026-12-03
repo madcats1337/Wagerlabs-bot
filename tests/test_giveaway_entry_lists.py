@@ -1,9 +1,12 @@
-"""Giveaway entry lists: chat giveaways open to the viewers a website vouches for.
+"""Giveaway entry lists: giveaways open to the viewers a website vouches for.
 
-A site replaces a list through the dashboard's public API; a chat giveaway names
-it in `entry_list`. With a Discord role as well, either one lets a chatter in.
+A site replaces a list through the dashboard's public API; a giveaway names it
+in `entry_list`, and with `list_active_only` takes only the members the site
+marks active. With a Discord role as well, either one lets someone in.
 Kick chat carries only the sender's username, so Kick members match by name;
-an account id, when the chat event has one, outranks a name.
+an account id, when the chat event has one, outranks a name. A member pressing
+Join on a Discord giveaway matches by their Discord account or the chat
+accounts they linked.
 """
 
 import asyncio
@@ -13,9 +16,10 @@ import discord
 import pytest
 from sqlalchemy import create_engine, text
 
-from features.giveaway import entry_lists
+from features.giveaway import entry_lists, giveaway_commands
 from features.giveaway import giveaway_manager as gm
-from features.giveaway.entry_lists import chat_requirement, on_entry_list, refresh_list_names
+from features.giveaway import giveaway_panel as gp
+from features.giveaway.entry_lists import entry_requirement, member_standing, on_entry_list, refresh_list_names
 from features.giveaway.giveaway_manager import GiveawayManager
 
 SERVER = 42
@@ -34,7 +38,10 @@ def engine():
                 CREATE TABLE giveaways (
                     id INTEGER PRIMARY KEY, discord_server_id BIGINT, title TEXT,
                     entry_method TEXT, keyword TEXT, status TEXT, required_role_id BIGINT, entry_list TEXT,
-                    allow_multiple_entries BOOLEAN DEFAULT 0, max_entries_per_user INTEGER DEFAULT 1, list_bonus_entries INTEGER
+                    allow_multiple_entries BOOLEAN DEFAULT 0, max_entries_per_user INTEGER DEFAULT 1, list_bonus_entries INTEGER,
+                    list_active_only BOOLEAN NOT NULL DEFAULT 0, description TEXT, started_at TIMESTAMP, ends_at TIMESTAMP,
+                    ended_at TIMESTAMP, max_winners INTEGER DEFAULT 1, discord_channel_id BIGINT, discord_message_id TEXT,
+                    entry_prompt TEXT, entry_prompts TEXT, bonus_roles TEXT
                 )
                 """
             )
@@ -44,7 +51,8 @@ def engine():
                 """
                 CREATE TABLE giveaway_entries (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, giveaway_id INTEGER, discord_server_id BIGINT,
-                    discord_id BIGINT, kick_username TEXT, kick_user_id INTEGER, entry_method TEXT,
+                    discord_id BIGINT, discord_username TEXT, entry_answer TEXT, entry_answers TEXT,
+                    kick_username TEXT, kick_user_id INTEGER, entry_method TEXT,
                     entry_count INTEGER DEFAULT 1, bonus_entries INTEGER DEFAULT 0, profile_pic_url TEXT, display_name TEXT, platform TEXT, platform_user_id TEXT,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
@@ -122,14 +130,22 @@ def make_list(engine, key="affiliates", server=SERVER, members=(), name="Verifie
             )
 
 
-def add_giveaway(engine, gid, role_id=None, entry_list=None):
+def add_giveaway(engine, gid, role_id=None, entry_list=None, active_only=False, method="keyword"):
     with engine.begin() as conn:
         conn.execute(
             text(
                 "INSERT INTO giveaways (id, discord_server_id, title, entry_method, keyword, status, required_role_id, "
-                "entry_list) VALUES (:id, :sid, :title, 'keyword', '!aff', 'active', :role, :list)"
+                "entry_list, list_active_only) VALUES (:id, :sid, :title, :method, '!aff', 'active', :role, :list, :active)"
             ),
-            {"id": gid, "sid": SERVER, "title": f"Giveaway {gid}", "role": role_id, "list": entry_list},
+            {
+                "id": gid,
+                "sid": SERVER,
+                "title": f"Giveaway {gid}",
+                "method": method,
+                "role": role_id,
+                "list": entry_list,
+                "active": active_only,
+            },
         )
     return {"id": gid, "entry_method": "keyword", "keyword": "!aff"}
 
@@ -270,20 +286,223 @@ def test_the_list_is_read_from_the_row_on_every_attempt(engine, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# Only the members the site marks active
+# ---------------------------------------------------------------------------
+def test_active_only_turns_away_list_members_who_are_not_active(engine, monkeypatch):
+    make_list(engine, members=[("kick", None, "player", True), ("kick", None, "signup", False)])
+    g = add_giveaway(engine, 1, entry_list="affiliates", active_only=True)
+    m = manager(engine, FakeGuild(), monkeypatch)
+
+    assert enter(m, g, username="player")
+    outcome = enter(m, g, username="signup")
+    assert (outcome.refusal, outcome.active_only) == (gm.NOT_ACTIVE, True)
+    assert outcome.refusal in gm.GATE_REFUSALS, "chat answers it as it answers any gate"
+    assert enter(m, g, username="stranger").refusal == gm.NOT_ON_LIST
+    assert entrants(engine, 1) == [("player", None)]
+
+
+def test_active_only_still_takes_a_role_holder(engine, monkeypatch):
+    make_list(engine, members=[("kick", None, "signup", False)])
+    link(engine, "signup")
+    g = add_giveaway(engine, 1, role_id=ROLE, entry_list="affiliates", active_only=True)
+    guild = FakeGuild({DISCORD_ID: SimpleNamespace(roles=[SimpleNamespace(id=ROLE)])})
+    assert enter(manager(engine, guild, monkeypatch), g, username="signup")
+
+
+def test_active_under_any_identity_is_active(engine, monkeypatch):
+    """One person, known to the site by Kick and by Discord: each row carries their flag."""
+    make_list(engine, members=[("discord", str(DISCORD_ID), None, True)])
+    link(engine, "viewer")
+    g = add_giveaway(engine, 1, entry_list="affiliates", active_only=True)
+    assert enter(manager(engine, FakeGuild(), monkeypatch), g, username="viewer")
+
+
+# ---------------------------------------------------------------------------
+# Discord giveaways: the Join button
+# ---------------------------------------------------------------------------
+def member(discord_id=DISCORD_ID, roles=(), name="fan"):
+    return SimpleNamespace(
+        id=discord_id, name=name, display_name=name, display_avatar=None, roles=[SimpleNamespace(id=r) for r in roles]
+    )
+
+
+def live(engine, gid):
+    return gp._active_discord_giveaway(engine, SERVER, giveaway_id=gid)
+
+
+def refusal(engine, gid, who):
+    return gp._gate_refusal(engine, SERVER, live(engine, gid), who)
+
+
+def test_a_member_stands_on_a_list_by_discord_or_a_linked_chat_account(engine):
+    make_list(
+        engine,
+        members=[
+            ("discord", "1", None, True),
+            ("kick", "77", "NickFan", False),
+            ("twitch", "88", "streamfan", True),
+        ],
+    )
+    assert member_standing(engine, SERVER, "affiliates", 1) == (True, False)
+    link(engine, "nickfan", discord_id=2)
+    assert member_standing(engine, SERVER, "affiliates", 2) == (False, True)
+    link(engine, "streamfan", platform="twitch", discord_id=2)
+    assert member_standing(engine, SERVER, "affiliates", 2) == (True, True), "their best standing counts"
+    assert member_standing(engine, SERVER, "affiliates", 3) == (None, False)
+
+
+def test_join_is_open_to_whoever_is_on_the_list(engine):
+    make_list(engine, members=[("discord", str(DISCORD_ID), None)], hint="Verify at nickcleveland.com.")
+    add_giveaway(engine, 1, entry_list="affiliates", method="discord")
+    assert refusal(engine, 1, member()) is None
+
+    told = refusal(engine, 1, member(discord_id=5))
+    assert told.startswith("This giveaway is only for Verified affiliates. Verify at nickcleveland.com.")
+    assert "Link that account" in told, "they may be on it by a chat account they haven't linked"
+    link(engine, "someone", discord_id=5)
+    assert "Link that account" not in refusal(engine, 1, member(discord_id=5))
+
+
+def test_join_with_active_only_tells_a_listed_member_why(engine):
+    make_list(engine, members=[("discord", "5", None, False), ("discord", "6", None, True)], hint="Verify first.")
+    add_giveaway(engine, 1, entry_list="affiliates", active_only=True, method="discord")
+    assert refusal(engine, 1, member(discord_id=6)) is None
+    assert refusal(engine, 1, member(discord_id=5)) == (
+        "This giveaway is only for active Verified affiliates. You are on the list, but not marked active right now."
+    )
+
+
+def test_join_with_a_role_and_a_list_takes_either(engine):
+    make_list(engine, members=[("discord", "5", None, True)])
+    add_giveaway(engine, 1, role_id=ROLE, entry_list="affiliates", active_only=True, method="discord")
+    assert refusal(engine, 1, member(discord_id=5)) is None
+    assert refusal(engine, 1, member(discord_id=7, roles=[ROLE])) is None
+    assert f"active Verified affiliates or members with <@&{ROLE}>" in refusal(engine, 1, member(discord_id=8))
+
+
+def test_a_role_only_giveaway_reads_as_it_did(engine):
+    add_giveaway(engine, 1, role_id=ROLE, method="discord")
+    add_giveaway(engine, 2, method="discord")
+    assert refusal(engine, 1, member(roles=[ROLE])) is None
+    assert refusal(engine, 1, member()) == f"This giveaway is limited to <@&{ROLE}> members."
+    assert refusal(engine, 2, member()) is None
+    assert gp._requirement_line(engine, SERVER, live(engine, 1)) == f"Requires <@&{ROLE}>"
+    assert gp._requirement_line(engine, SERVER, live(engine, 2)) == ""
+
+
+def test_the_panel_says_who_can_join(engine):
+    make_list(engine, hint="Verify your Stake account at nickcleveland.com to enter.")
+    add_giveaway(engine, 1, role_id=ROLE, entry_list="affiliates", active_only=True, method="discord")
+    assert gp._requirement_line(engine, SERVER, live(engine, 1)) == (
+        f"Only for active Verified affiliates or members with <@&{ROLE}>. "
+        "Verify your Stake account at nickcleveland.com to enter."
+    )
+
+
+def join(engine, gid, who):
+    """One Join press past the gates, as the panel commits it."""
+    return gp.GiveawayPanelView._do_commit_entry(SimpleNamespace(engine=engine), SERVER, who, live(engine, gid))
+
+
+def discord_tickets(engine, gid):
+    with engine.connect() as conn:
+        return {
+            r[0]: (r[1], r[2])
+            for r in conn.execute(
+                text("SELECT discord_id, entry_count, bonus_entries FROM giveaway_entries WHERE giveaway_id = :g"),
+                {"g": gid},
+            )
+        }
+
+
+def test_an_active_member_joins_with_the_extra_entries_outside_their_cap(engine):
+    make_list(engine, members=[("discord", "5", None, True), ("discord", "6", None, False)])
+    add_giveaway(engine, 1, entry_list="affiliates", method="discord")
+    set_bonus(engine, 1, 4, allow_multiple=True, max_entries=2)
+
+    assert [join(engine, 1, member(discord_id=5))[0] for _ in range(3)] == [True, True, False]
+    assert [join(engine, 1, member(discord_id=6))[0] for _ in range(3)] == [True, True, False]
+    assert discord_tickets(engine, 1) == {5: (6, 4), 6: (2, 0)}
+    # The check before the questions are asked agrees with the commit.
+    check = gp.GiveawayPanelView._entry_block_reason
+    assert "maximum of 2" in check(SimpleNamespace(engine=engine), live(engine, 1), SERVER, 5)
+
+
+def test_the_list_bonus_stacks_on_a_role_bonus(engine, monkeypatch):
+    make_list(engine, members=[("discord", "5", None, True)])
+    add_giveaway(engine, 1, entry_list="affiliates", method="discord")
+    set_bonus(engine, 1, 4, allow_multiple=True, max_entries=2)
+    giveaway = {**live(engine, 1), "bonus_roles": {str(ROLE): 2}}
+    monkeypatch.setattr(gp, "_active_discord_giveaway", lambda *a, **k: giveaway)
+
+    # Two joins at 1 + 2 tickets each, and the list's 4 once.
+    assert [join(engine, 1, member(discord_id=5, roles=[ROLE]))[0] for _ in range(3)] == [True, True, False]
+    assert discord_tickets(engine, 1) == {5: (10, 4)}
+
+
+def test_a_template_takes_its_list_to_a_discord_giveaway():
+    """What /giveaway start inserts, with the list, its active-only rule and its bonus."""
+    described = giveaway_commands._describe_template(
+        {"name": "Weekly", "entry_method": "discord", "entry_list": "affiliates", "list_active_only": True}
+    )
+    assert "limited to an entry list’s active members" in described
+    assert "affiliates" not in described, "the list is the owner's; whoever opens this panel may not be"
+
+    class Row:
+        def __init__(self):
+            self.params = None
+
+        def begin(self):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, statement, params=None):
+            self.params = self.params or params
+            raise StopHere
+
+    class StopHere(Exception):
+        pass
+
+    def inserted(**tpl):
+        row = Row()
+        interaction = SimpleNamespace(guild_id=SERVER, user=SimpleNamespace(id=1, name="op"), channel_id=9)
+        with pytest.raises(StopHere):
+            asyncio.run(
+                giveaway_commands._create_giveaway_from_template(
+                    SimpleNamespace(), row, interaction, {"id": 1, "entry_method": "discord", **tpl}, "T", None, 10
+                )
+            )
+        return tuple(row.params[k] for k in ("entry_list", "list_active_only", "list_bonus"))
+
+    assert inserted(entry_list="affiliates", list_active_only=True, list_bonus_entries=3) == ("affiliates", True, 3)
+    assert inserted(entry_list=None, list_active_only=True, list_bonus_entries=3) == (None, False, None)
+
+
+# ---------------------------------------------------------------------------
 # What chat is told
 # ---------------------------------------------------------------------------
 def test_the_requirement_reads_as_either_one(engine):
     make_list(engine, hint="Verify your Stake account at nickcleveland.com to enter.")
     guild = FakeGuild(roles={ROLE: SimpleNamespace(name="Affiliate")})
 
-    who, hint = chat_requirement(engine, guild, SERVER, ROLE, "affiliates")
+    who, hint = entry_requirement(engine, guild, SERVER, ROLE, "affiliates")
     assert who == "Verified affiliates or members with the Affiliate role in Discord"
     assert hint == "Verify your Stake account at nickcleveland.com to enter."
 
-    who, _ = chat_requirement(engine, guild, SERVER, ROLE, "affiliates", mention_role=True)
+    who, _ = entry_requirement(engine, guild, SERVER, ROLE, "affiliates", mention_role=True)
     assert who == f"Verified affiliates or members with <@&{ROLE}>"
-    assert chat_requirement(engine, guild, SERVER, None, None) == (None, None)
-    assert chat_requirement(engine, guild, SERVER, None, "missing") == ("the giveaway's entry list", None)
+    assert entry_requirement(engine, guild, SERVER, None, None) == (None, None)
+    assert entry_requirement(engine, guild, SERVER, None, "missing") == ("the giveaway's entry list", None)
+
+    who, _ = entry_requirement(engine, guild, SERVER, None, "affiliates", active_only=True)
+    assert who == "active Verified affiliates"
+    who, _ = entry_requirement(engine, guild, SERVER, None, "missing", active_only=True)
+    assert who == "active viewers on the giveaway's entry list"
 
 
 # ---------------------------------------------------------------------------

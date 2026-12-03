@@ -2341,11 +2341,14 @@ class RedisSubscriber:
                     # says so up front, as the Discord panel's "Requires @role"
                     # line does: the bot answers only one turned-away chatter per
                     # 30 seconds.
-                    from features.giveaway.entry_lists import chat_requirement
+                    from features.giveaway.entry_lists import entry_requirement
 
                     required_role_id = started_giveaway.get("required_role_id")
                     entry_list = started_giveaway.get("entry_list")
-                    who, list_hint = chat_requirement(engine, guild, guild_id, required_role_id, entry_list)
+                    active_only = bool(started_giveaway.get("list_active_only"))
+                    who, list_hint = entry_requirement(
+                        engine, guild, guild_id, required_role_id, entry_list, active_only
+                    )
 
                     # Announce in Discord — the channel configured for started
                     # announcements first, then this giveaway's own channel, and
@@ -2387,8 +2390,8 @@ class RedisSubscriber:
                             )
 
                         if who:
-                            who_here, _ = chat_requirement(
-                                engine, guild, guild_id, required_role_id, entry_list, mention_role=True
+                            who_here, _ = entry_requirement(
+                                engine, guild, guild_id, required_role_id, entry_list, active_only, mention_role=True
                             )
                             value = who_here[0].upper() + who_here[1:]
                             if required_role_id:

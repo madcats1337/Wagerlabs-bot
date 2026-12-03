@@ -1761,7 +1761,7 @@ _giveaway_gate_notice_at = {}
 
 async def notify_giveaway_gate_refusal(guild_id, display_username, platform, giveaway, outcome):
     """Tell a chatter a keyword giveaway's role or entry list turned them away."""
-    from features.giveaway.entry_lists import chat_requirement
+    from features.giveaway.entry_lists import entry_requirement
 
     key = (guild_id, giveaway["id"])
     now = time.monotonic()
@@ -1770,7 +1770,7 @@ async def notify_giveaway_gate_refusal(guild_id, display_username, platform, giv
     _giveaway_gate_notice_at[key] = now
 
     guild = bot.get_guild(int(guild_id))
-    who, hint = chat_requirement(engine, guild, guild_id, outcome.role_id, outcome.list_key)
+    who, hint = entry_requirement(engine, guild, guild_id, outcome.role_id, outcome.list_key, outcome.active_only)
     title = giveaway.get("title") or "This giveaway"
     message = f"@{display_username} {title} is only for {who or 'some viewers'}."
     # The list's own hint says how to get on it. Without one, an unlinked
@@ -10087,10 +10087,10 @@ async def on_ready():
                 logger.debug("✅ giveaway_templates table ready")
 
                 # Giveaway entry lists, which a site replaces through the
-                # dashboard's public API and chat entries are checked against
+                # dashboard's public API and entries are checked against
                 # (features/giveaway/entry_lists.py). The dashboard owns them;
-                # mirrored here because add_entry reads giveaways.entry_list
-                # and either service may boot first.
+                # mirrored here because add_entry and the Discord panel read
+                # giveaways.entry_list and either service may boot first.
                 conn.execute(
                     text(
                         """
@@ -10131,6 +10131,13 @@ async def on_ready():
                     ALTER TABLE giveaway_list_members ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT FALSE;
                     ALTER TABLE giveaways ADD COLUMN IF NOT EXISTS list_bonus_entries INTEGER;
                     ALTER TABLE giveaway_templates ADD COLUMN IF NOT EXISTS list_bonus_entries INTEGER;
+                    -- Only the members the list marks active may enter.
+                    ALTER TABLE giveaways ADD COLUMN IF NOT EXISTS list_active_only BOOLEAN NOT NULL DEFAULT FALSE;
+                    ALTER TABLE giveaway_templates
+                        ADD COLUMN IF NOT EXISTS list_active_only BOOLEAN NOT NULL DEFAULT FALSE;
+                    -- How many of a list's members are active, as its last sync
+                    -- sent them (written and read by the dashboard).
+                    ALTER TABLE giveaway_lists ADD COLUMN IF NOT EXISTS active_count INTEGER;
                     -- Stamped by /giveaway start and the dashboard, for the
                     -- dashboard hero's recent templates.
                     ALTER TABLE giveaway_templates ADD COLUMN IF NOT EXISTS last_used_at TIMESTAMP;
