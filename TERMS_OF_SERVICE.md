@@ -1,6 +1,6 @@
 # Terms of Service
 
-**Last Updated:** August 2026
+**Last Updated:** December 2026
 
 ## 1. Acceptance of Terms
 
@@ -41,8 +41,11 @@ Wagerlabs is a comprehensive stream-automation platform for Kick and Twitch crea
 - **Bonus Hunt Tracking:** View your active hunt's stats, automatically track spins and bonuses on supported casino sites and providers (e.g. Pragmatic Play, NetEnt), and add slots to your hunt from supported sites
 - **Next-Bonus Highlighter:** Highlights the next slot to open during a hunt on the casino page
 - **Kick Chat Panel:** Shows live slot calls, Guess-the-Balance status, and raffle info in your Kick chat, with controls to pick a random slot, open/close GTB, and toggle slot requests
+- **Slot Stats:** Shows the payout profile, odds and bonuses of the Stake Engine slot you have open on Stake, your own results on it if you let the Extension count them, what a seed pair you have changed had in store, and the tier of such slots on their cards. If you agree to it, the results it counts are added to the public figures of all players, without your name or amounts of money
 
-The Extension is installed in your own browser, works only with your own dashboard, and only interacts with supported casino and Kick pages to provide the features above. It is not affiliated with or endorsed by Kick, Stake, Shuffle, or any other third-party platform.
+The Extension is installed in your own browser. Except for the slot stats it works only with your own dashboard, and it only interacts with supported casino, Kick and Twitch pages, and with the games on them that you allow it to read, to provide the features above. It is not affiliated with or endorsed by Kick, Stake, Shuffle, or any other third-party platform.
+
+The slot figures in the Extension and on our website come from the studios' published math and from players who share their results, and the tiers are our own rating of that math. All of it is information only, may be incomplete or out of date, and says nothing about the outcome of a future round.
 
 ## 3. User Responsibilities
 
@@ -194,6 +197,8 @@ The Service integrates with third-party services including:
 - **Google** - OAuth provider for Google Sign-In
 - **Resend** - Transactional email delivery (verification, password resets, support)
 - **Stripe** - Payment processing for paid subscriptions
+- **Anthropic** - Claude API for AI support chat
+- **engine.io** - Published math, popularity and round data of Stake Engine slots
 - **Railway.app** - Hosting infrastructure
 
 You are subject to the terms and policies of these third-party services.

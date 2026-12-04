@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Last Updated:** November 2026
+**Last Updated:** December 2026
 
 **Service:** Wagerlabs - Chat Bot (Kick & Twitch), Discord Bot, Admin Dashboard, Browser Extension & Stream Deck Plugin
 
@@ -89,18 +89,24 @@ You can create a Wagerlabs account in one of three ways, and we collect only wha
 
 ### 2.4 Browser Extension
 
-The Wagerlabs Browser Extension is an optional companion to your Admin Dashboard. It is installed in your own browser and works only with your own dashboard.
+The Wagerlabs Browser Extension is an optional companion to your Admin Dashboard. It is installed in your own browser and works with your own dashboard. From version 1.22 it also shows, on Stake, the public figures of the Stake Engine slot you have open, your own results on it if you let it count them, what a seed pair you have changed had in store, and the tier of such slots on their cards. That part works with or without a Wagerlabs account.
 
 **What the Extension accesses:**
 - **OAuth 2.0 Authentication:** the Extension uses OAuth 2.0 Authorization Code + PKCE to securely obtain short-lived bearer tokens for your wagerlabs.app dashboard. It does not use, read, store, or transmit session cookies.
 - **Local cache (in your browser only):** which dashboard server you are connected to, your extension preferences, and a short-lived copy of your active bonus hunt and bot status so the popup and overlay render instantly. This stays in the browser's local extension storage and is not sent to third parties.
-- **Game tracking on casino pages:** on supported casino sites (Stake, Shuffle, etc.), the Extension dynamically tracks your spins, bets, and bonus triggers (including payouts) by reading game events from provider iframes (like Pragmatic Play, NetEnt, Hacksaw) so that you can accurately record bonus hunts. It reads only game-related telemetry; it does not read other page content, form fields, or your account details on those sites.
+- **Game tracking on casino pages:** on supported casino sites (Stake, Shuffle, etc.), the Extension dynamically tracks your spins, bets, and bonus triggers (including payouts) by reading game events from provider iframes (like Pragmatic Play, NetEnt, Hacksaw) for your bonus hunts, your session statistics and your results on Stake Engine slots. It does so only after you have allowed it, either for the games of Stake Engine alone or for those of all providers, and you can take that back in the Extension at any time. It reads only game-related telemetry; it does not read other page content, form fields, or your account details on those sites.
+- **Slot figures:** when you open a Stake Engine slot on Stake, the Extension asks wagerlabs.app for that slot's public figures. The request names the studio and the game, which it takes from the address of the game's frame. It carries no token, no cookies and nothing about your account or your casino session. The tiers on Stake's slot cards come from one public list that the Extension downloads as a whole, so no request says which cards you look at. You can switch both off in the Extension.
+- **Your results on Stake Engine slots (in your browser):** once you have allowed it to read these games, the Extension adds up your finished rounds per slot and mode, with or without a Wagerlabs account. It keeps how many rounds there were and what they paid, as multiples of the bet, what the last 300 rounds of each slot paid in their order, and the ids of the last 20, so that none counts twice. It keeps no amounts of money and no currency. You can delete all of it per slot, and removing the Extension deletes it too.
+- **Seed check:** while a Stake Engine slot is open on Stake, the Extension reads the answers Stake's page gets about that slot's seed pair: the client seed, the number of bets, the hashed server seed and, once you have changed the pair, the server seed itself, as well as the slot's version and modes and a bet you look up in Stake's own check. It reads nothing there about your account or your balance. It works out in your browser how far away the next max wins were, and keeps the last changed pair of each slot with that result until you delete it. To find out what single rounds of a changed pair paid, it asks engine.io, the platform these slots run on. That request names the slot, the changed pair and the numbers of the rounds, and nothing about your accounts (see Section 7). The seed check on our website does the same with a pair you enter there.
+- **Shared results:** if you agree to it in the Extension, and while it is connected, it sends the sums of your rounds on Stake Engine slots to wagerlabs.app, where they are added to the public figures of all players. They contain no name, no account, no amounts of money and no currency, and we store nothing with them that leads back to you. The request carries the Extension's access token, so that only connected Extensions can add to the figures. Against abuse we count for up to 24 hours how many rounds an installation has sent, and we keep the random id of each transmission for about a week so that none counts twice. You can stop it at any time in the Extension, which also deletes what has not been sent yet. Demo play is never counted.
 
 **What the Extension does NOT do:**
 - It does not track your browsing history or activity across the web.
-- It does not collect personal, financial, or payment information.
+- It does not collect payment information or your account details at a casino. Bets, wins and the balance a game reports go only to your own dashboard, for your bonus hunts and session statistics.
 - It does not execute remote code; all of its code is contained in the published package.
-- It only communicates with your own Wagerlabs dashboard — never with third-party servers.
+- It only communicates with wagerlabs.app and, for the seed check, with engine.io's public API. The pictures of slots and viewers it shows are loaded from the image servers of the casinos and streaming platforms.
+
+**Limited Use:** the Extension's use of information complies with the Chrome Web Store User Data Policy, including the Limited Use requirements.
 
 ### 2.5 Stream Deck Plugin
 
@@ -169,10 +175,13 @@ The dashboard provides an automated support chat assistant powered by a third-pa
 - Provide automated user assistance via the AI Support Chat
 
 **Browser Extension Functions:**
-- Authenticate to your own dashboard using your existing login session
+- Authenticate to your own dashboard with OAuth 2.0
 - Show your active bonus hunt, slot calls, Guess-the-Balance status, and raffle info
 - Let you add slots to your hunt and trigger dashboard actions (pick random slot, open/close GTB, toggle slot requests) from supported sites
 - Cache the above locally so the popup and in-page panel render instantly
+- Show the public figures of the Stake Engine slot you have open, next to your own results on it, and the tier of such slots on their cards
+- Check a seed pair you have changed, and show how far away the next max wins were
+- Add your results on Stake Engine slots to the public figures of all players, if you have agreed to that
 
 **Billing & Subscriptions:**
 - Provision and manage paid subscription tiers per Discord server
@@ -199,8 +208,8 @@ The dashboard provides an automated support chat assistant powered by a third-pa
 - Sell personal information to third parties
 - Share data for advertising or marketing
 - Store chat message content (only usernames and timestamps)
-- Track activity outside the Bot and Dashboard
-- Use information for purposes unrelated to Bot/Dashboard operation
+- Track activity outside the Bot, the Dashboard and the games the Extension is allowed to read
+- Use information for purposes other than those described here
 - Share information with unauthorized parties
 
 ## 4. Data Storage and Security
@@ -245,6 +254,10 @@ The dashboard provides an automated support chat assistant powered by a third-pa
 - Wager records retained indefinitely for platform compliance
 - Verification status retained until account unlinked
 - Campaign code tracking maintained for affiliate purposes
+
+**Shared Results on Stake Engine Slots:**
+- Sums per slot, mode and day, without anything that leads back to you, retained indefinitely
+- The random id of a transmission for about a week, the number of rounds an installation has sent for up to 24 hours
 
 **Dashboard Data:**
 - Administrative action logs retained for 90 days minimum
@@ -295,6 +308,9 @@ While we use industry-standard measures to protect your data, no method of trans
 - Game participation announcements
 - Public statistics and rankings
 
+**Public Figures Without Personal Data:**
+- Results on Stake Engine slots of all players who have agreed to share them, added up per slot and mode
+
 **Dashboard Access:**
 - Server administrators can view all user data for their server
 - Data is restricted to the specific server where it was generated
@@ -313,6 +329,7 @@ While we use industry-standard measures to protect your data, no method of trans
 - **Google** - For Google Sign-In (we receive your email address, its verified status, and Google account identifier)
 - **Resend** - For sending transactional email (address verification, password resets, and support replies)
 - **Stripe** - For processing paid subscription payments
+- **Cloudflare** - For delivering and protecting our website, and for counting page views
 - **Railway.app** - For hosting and infrastructure
 
 ### 5.2 What We DO NOT Share
@@ -358,7 +375,7 @@ If you request data deletion, we will remove:
 - Your raffle ticket allocations
 - Your OAuth tokens
 
-Note: Raffle draw records may be retained for transparency.
+Note: Raffle draw records may be retained for transparency. Shared results on Stake Engine slots cannot be picked out again, because nothing shows whose they were.
 
 ## 7. Third-Party Services & Integrations
 
@@ -387,6 +404,11 @@ Note: Raffle draw records may be retained for transparency.
 - Used for: Processing paid subscription payments and recurring billing
 - Data shared: Your payment method and billing details are provided directly to Stripe; we receive only subscription identifiers and status. We do not store full card details.
 
+**Cloudflare:**
+- Privacy Policy: https://www.cloudflare.com/privacypolicy/
+- Used for: Delivering our website, protecting it from bots and attacks, and counting page views and load times (Cloudflare Web Analytics)
+- Data shared: Every request to wagerlabs.app passes through Cloudflare, which receives your IP address and browser details. Its automatic check for bots sets a cookie (see https://wagerlabs.app/cookie-policy). Web Analytics receives the address of the page and of the page you came from, how fast it loaded, and the versions of your browser and system. It uses no cookies and no fingerprinting
+
 **Cloudflare Turnstile:**
 - Privacy Policy: https://www.cloudflare.com/privacypolicy/
 - Used for: An optional one-time bot check before entering a giveaway, when the server operator enables it
@@ -398,6 +420,20 @@ Note: Raffle draw records may be retained for transparency.
 - Data shared: Only your public account information and wager history
 - Compliance: We follow each platform's API terms and privacy policies
 
+**engine.io (Stake Engine):**
+- Website: https://engine.io
+- Used for: How popular Stake Engine slots are (turnover, bets and players on our slot pages), and what the rounds of a seed pair paid (seed check on our website and in the Extension)
+- Data shared: Your browser asks engine.io's public API directly, so engine.io receives your IP address. For the seed check it also receives the slot, the seed pair and the numbers of the rounds. Nothing about your Wagerlabs account is sent
+
+**wsrv.nl:**
+- Privacy Policy: https://github.com/weserv/images/blob/5.x/Privacy-Policy.md
+- Used for: The pictures of slots and studios on our slot pages and in parts of the dashboard, in the size the page needs
+- Data shared: Your browser loads these pictures from wsrv.nl, which receives your IP address and browser type. Nothing about your Wagerlabs account is sent
+
+**Pictures from other services:**
+- Used for: Profile pictures, server icons and emojis in the dashboard and on the tournament pages
+- Data shared: Your browser loads these pictures from the servers of Discord, Kick and Twitch, which receive your IP address and browser type. Where a viewer has no profile picture, ui-avatars.com draws their initials and receives their username
+
 **Hosting & Infrastructure:**
 - **Railway.app** - Privacy Policy: https://railway.app/legal/privacy
 - **PostgreSQL** - Open source database with community security practices
@@ -405,7 +441,6 @@ Note: Raffle draw records may be retained for transparency.
 
 **Optional Services:**
 - Real-time messaging (Redis/Pusher) for live updates
-- Analytics and monitoring tools
 
 **Disclaimer:** We are not responsible for the privacy practices of third-party services. Please review their privacy policies separately. When using integrations, you consent to sharing data with those platforms as required for functionality.
 
@@ -420,9 +455,11 @@ Your data may be transferred to and stored in countries outside your country of 
 ## 10. Cookies and Tracking
 
 - We use a session cookie to keep you signed in, whether you authenticate with email & password, Google, or Discord
-- We do not use tracking cookies or third-party analytics
+- Cloudflare, which protects our website, sets a cookie for its bot check
+- We do not use tracking, advertising, or analytics cookies. Page views and load times are counted with Cloudflare Web Analytics, which works without cookies (see Section 7)
+- All cookies and what we keep in your browser's storage are listed at https://wagerlabs.app/cookie-policy
 - OAuth flow uses temporary state tokens for security
-- The Browser Extension reuses your existing dashboard session cookie to authenticate API requests to your own dashboard; it does not set tracking cookies and does not read cookies for any other site
+- The Browser Extension uses no cookies. It authenticates with OAuth 2.0 tokens (see Section 2.4)
 
 ## 11. Changes to This Privacy Policy
 
