@@ -8885,6 +8885,7 @@ async def admin_command_list(ctx):
         name="🎰 Slot Requests",
         value=(
             "`/slotpanel` - Create/update slot request panel\n"
+            "`/slotrequestpanel [channel]` - Post the panel members use to request slots\n"
             "`/callblacklist add <username> [reason]` - Block user from requests\n"
             "`/callblacklist remove <username>` - Unblock user\n"
             "`/callblacklist list` - View blacklisted users"
@@ -10503,6 +10504,16 @@ async def on_ready():
             bot.add_view(gtb_persistent_view)
             logger.debug(f"✅ GTB panel persistent view registered (handles all guilds)")
 
+            # Member slot request panel (member-facing, separate from the admin
+            # slot panel above): a stateless template so Request a Slot buttons
+            # on panels posted before this restart re-bind. Its callback reads
+            # the guild, the tracker and the member's linked handle from the
+            # interaction + DB, never from this instance.
+            from features.slot_requests.slot_request_member_panel import SlotRequestMemberView
+
+            bot.add_view(SlotRequestMemberView.template(engine))
+            logger.debug(f"✅ Member slot request panel persistent view registered (handles all guilds)")
+
             # GTB session ANNOUNCEMENT (member-facing, separate from the admin
             # control panel above): a stateless template so the Submit Guess
             # button on announcements posted before this restart re-binds. Its
@@ -10631,6 +10642,11 @@ async def on_ready():
 
                     await bot.add_cog(SlotRequestPanelCommands(bot, slot_panel))
                     logger.debug(f"✅ Slot request panel commands cog registered")
+
+                    from features.slot_requests.slot_request_member_panel import SlotRequestMemberPanelCommands
+
+                    await bot.add_cog(SlotRequestMemberPanelCommands(bot, engine))
+                    logger.debug(f"✅ Member slot request panel command registered")
 
                     # Add GTB panel command (only once)
                     @bot.hybrid_command(name="creategtbpanel")

@@ -102,6 +102,7 @@
 
 ### **Content Management**
 - `!slotpanel` - Deploy interactive slot request interface
+- `!slotrequestpanel` - Deploy the member panel for requesting slots from Discord (linked accounts only)
 - `!callblacklist` - Manage restricted slot list
 - `!setup_link_panel` - Deploy account linking interface
 

@@ -433,9 +433,10 @@ class SlotCallTracker:
         avatar_url: Optional[str] = None,
         platform: str = "kick",
         display_username: Optional[str] = None,
+        reply=None,
     ):
         """
-        Handle a slot call from chat.
+        Handle a slot call from chat or from the Discord request panel.
 
         Args:
             kick_username: Canonical identity username (used for DB writes/dedup).
@@ -446,18 +447,32 @@ class SlotCallTracker:
                 a broadcast), so a Twitch !call doesn't also post in Kick chat.
             display_username: The chatter's REAL name on their platform, used for the
                 @-mention in replies (e.g. @MadcatsTV). Defaults to kick_username.
+            reply: Async callable that takes the reply text. Given by the Discord
+                request panel: every outcome is answered through it instead of
+                stream chat, including the blocks chat stays silent on
+                (blacklist, cooldown), because a Discord interaction must always
+                get an answer.
         """
         # Name shown in @-mentions; identity/crediting still uses kick_username.
         mention_name = display_username or kick_username
+        # bot.py sets discord_server_id around each chat !call. A Discord panel
+        # request can arrive before any chat call has set it, so fall back to the
+        # per-guild tracker's own server id.
+        guild_id = getattr(self, "discord_server_id", None) or self.server_id
 
-        async def _reply(msg: str):
-            """Send a command reply to only the originating platform.
+        async def _reply(body: str):
+            """Answer the requester on the platform the request came from.
 
-            Honors the per-platform reply toggle: when the originating
-            platform's chat replies are disabled from the dashboard, the
-            request is still recorded + posted to Discord, but no message is
-            sent into that platform's chat.
+            Discord panel requests go to `reply`. Chat requests get an
+            @-mention reply in only the originating chat, and honor the
+            per-platform reply toggle: when that platform's chat replies are
+            disabled from the dashboard, the request is still recorded + posted
+            to Discord, but no message is sent into that platform's chat.
             """
+            if reply is not None:
+                await reply(body)
+                return
+            msg = f"@{mention_name[: self.max_username_length]} {body}"
             if not self._chat_replies_enabled(platform):
                 logger.debug(f"[Slot Call] {platform} chat replies disabled — suppressing reply")
                 return
@@ -470,14 +485,15 @@ class SlotCallTracker:
                 else:
                     sender = getattr(_main, "_send_kick_message_raw", None)
                 if sender is not None:
-                    await sender(msg, guild_id=self.discord_server_id)
+                    await sender(msg, guild_id=guild_id)
                 elif self.kick_send_callback:
                     # Fallback (shouldn't normally happen).
-                    await self.kick_send_callback(msg, guild_id=self.discord_server_id)
+                    await self.kick_send_callback(msg, guild_id=guild_id)
             except Exception as e:
                 logger.error(f"[Slot Call] Failed to send {platform} reply: {e}")
 
         # 🔒 SECURITY: Check if user is blacklisted (defensive check)
+        blacklisted = False
         if self.engine:
             try:
                 username_lower = kick_username.lower()
@@ -489,16 +505,24 @@ class SlotCallTracker:
                         WHERE kick_username = :username AND discord_server_id = :guild_id
                     """
                         ),
-                        {"username": username_lower, "guild_id": self.discord_server_id},
+                        {"username": username_lower, "guild_id": guild_id},
                     ).fetchone()
                     if blacklist_check:
                         logger.info(f"[Slot Call] Blocked blacklisted user in handle_slot_call: {kick_username}")
-                        return  # Silently block - no response to blacklisted users
+                        blacklisted = True
             except Exception as e:
                 logger.error(f"Error checking slot call blacklist: {e}")
+        # Answered outside the try above: an error while replying must not be
+        # logged as a failed check and then let the request through.
+        if blacklisted:
+            # Silent in chat. A Discord interaction needs an answer, and the
+            # panel's replies are private.
+            if reply is not None:
+                await reply("You can't request slots in this server.")
+            return
 
         if not self.enabled:
-            await _reply(f"@{mention_name} Slot requests are not open at the moment.")
+            await _reply("Slot requests are not open at the moment.")
             return
 
         # Note: a missing Discord channel must NOT abort the request. The Kick/Twitch
@@ -513,8 +537,12 @@ class SlotCallTracker:
         if username_lower in self.last_call_time:
             time_since_last = (now - self.last_call_time[username_lower]).total_seconds()
             if time_since_last < self.cooldown_seconds:
-                logger.debug(f"Rate limit: {kick_username} must wait {self.cooldown_seconds - time_since_last:.1f}s")
-                return  # Silently ignore - don't spam the user
+                wait_seconds = self.cooldown_seconds - time_since_last
+                logger.debug(f"Rate limit: {kick_username} must wait {wait_seconds:.1f}s")
+                # Silent in chat (don't spam it). The Discord panel answers privately.
+                if reply is not None:
+                    await reply(f"Please wait {max(1, round(wait_seconds))}s before requesting another slot.")
+                return
 
         # Update last call time
         self.last_call_time[username_lower] = now
@@ -562,7 +590,7 @@ class SlotCallTracker:
                             f"[LIMIT CHECK] BLOCKING {kick_username}: {total_requests} >= {self.max_requests_per_user}"
                         )
                         await _reply(
-                            f"@{mention_name} You have reached the maximum of {self.max_requests_per_user} slot request(s). "
+                            f"You have reached the maximum of {self.max_requests_per_user} slot request(s). "
                             f"Please wait for the current hunt to complete."
                         )
                         logger.info(
@@ -624,13 +652,13 @@ class SlotCallTracker:
 
                     # Block if slot is banned
                     if is_banned:
-                        await _reply(f"@{mention_name_safe} Sorry, {slot_call_safe} is currently banned.")
+                        await _reply(f"Sorry, {slot_call_safe} is currently banned.")
                         logger.info(f"Blocked banned slot request: {slot_call_safe}")
                         return
 
                     # Block if provider is disabled (inactive)
                     if not is_active:
-                        await _reply(f"@{mention_name_safe} Sorry, {slot_call_safe} is currently unavailable.")
+                        await _reply(f"Sorry, {slot_call_safe} is currently unavailable.")
                         logger.info(f"Blocked slot request for disabled provider: {slot_call_safe}")
                         return
             except Exception as e:
@@ -681,7 +709,7 @@ class SlotCallTracker:
 
                         if dup_result and dup_result[0] > 0:
                             # Slot already requested or in active hunt
-                            await _reply(f"@{mention_name_safe} Sorry, {slot_call_safe} has already been requested.")
+                            await _reply(f"Sorry, {slot_call_safe} has already been requested.")
                             logger.info(f"Blocked duplicate slot request: {slot_call_safe} by {kick_username_safe}")
                             return
             except Exception as e:
@@ -738,14 +766,14 @@ class SlotCallTracker:
             channel = self.bot.get_channel(self.discord_channel_id)
             if channel:
                 # Show the viewer's NATIVE platform name in the embed.
-                platform_label = "Twitch" if platform == "twitch" else "Kick"
+                source = {"twitch": "Twitch chat", "discord": "Discord"}.get(platform, "Kick chat")
                 embed = discord.Embed(
                     title="🎰 Slot Call",
                     description=f"**{mention_name_safe}** requested **{slot_call_safe}**",
                     color=discord.Color.gold(),
                     timestamp=datetime.utcnow(),
                 )
-                embed.set_footer(text=f"From {platform_label} chat • {mention_name_safe}")
+                embed.set_footer(text=f"From {source} • {mention_name_safe}")
                 try:
                     await channel.send(embed=embed)
                     logger.info(f"Posted slot call from {kick_username_safe}: {slot_call_safe}")
@@ -845,7 +873,7 @@ class SlotCallTracker:
                 logger.error(f"Failed to save slot request to database: {e}")
 
         # Send confirmation reply to ONLY the originating platform (not a broadcast).
-        await _reply(f"@{mention_name_safe} Your slot request for {slot_call_safe} has been received! ✅")
+        await _reply(f"Your slot request for {slot_call_safe} has been received! ✅")
         logger.info(f"Sent slot confirmation to {kick_username_safe} on {platform}")
 
         # Update panel if available
