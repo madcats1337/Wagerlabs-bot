@@ -669,14 +669,17 @@ class SlotCallTracker:
         if self.engine:
             try:
                 with self.engine.connect() as conn:
-                    # Check if duplicate prevention is enabled
+                    # Check if duplicate prevention is enabled FOR THIS SERVER.
+                    # The dashboard saves it per server; an unscoped read
+                    # returned whichever server's row came back first.
                     prevent_result = conn.execute(
                         text(
                             """
                         SELECT value FROM bot_settings
-                        WHERE key = 'slot_prevent_duplicates'
+                        WHERE key = 'slot_prevent_duplicates' AND discord_server_id = :server_id
                     """
-                        )
+                        ),
+                        {"server_id": guild_id},
                     ).fetchone()
 
                     prevent_duplicates = prevent_result and prevent_result[0] == "true"
